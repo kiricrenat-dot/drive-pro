@@ -19,19 +19,24 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
 
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
-
       - name: Build APK
         working-directory: project
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: DRIVE-PRO-APK
           path: project/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
 
