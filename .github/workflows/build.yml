@@ -1,53 +1,40 @@
 name: Build DRIVE PRO APK
-
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-
+    branches: [main, master]
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extract project
-        run: |
-          ls -la
-          ZIP=$(find . -maxdepth 1 -iname 'DRIVE-PRO*.zip' | sort -V | tail -n 1)
-          test -n "$ZIP" || { echo 'ZIP archive not found'; exit 1; }
-          unzip -o "$ZIP" -d project
-
-      - name: Fix Kotlin imports
-        run: |
-          FILE=$(find project -name Screens.kt | head -n 1)
-          test -n "$FILE"
-          if ! grep -q '^import androidx.compose.runtime.saveable.rememberSaveable$' "$FILE"; then
-            sed -i '/^import androidx.compose.runtime\.\*/a import androidx.compose.runtime.saveable.rememberSaveable' "$FILE"
-          fi
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 build-tools;34.0.0'
-
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
-
-      - name: Build APK
+          gradle-version: '8.9'
+      - name: Extract project
         run: |
-          ROOT=$(dirname "$(find project -name settings.gradle.kts | head -n 1)")
-          cd "$ROOT"
-          gradle assembleDebug --no-daemon
-
+          mkdir -p project
+          ZIP=$(find . -maxdepth 1 -iname 'DRIVE-PRO*.zip' | sort -V | tail -n 1)
+          test -n "$ZIP"
+          unzip -q "$ZIP" -d project
+      - name: Test and build
+        env:
+          MAPKIT_API_KEY: ${{ secrets.MAPKIT_API_KEY }}
+        run: |
+          SETTINGS=$(find project -name settings.gradle.kts -print -quit)
+          test -n "$SETTINGS"
+          cd "$(dirname "$SETTINGS")"
+          gradle testDebugUnitTest assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: DRIVE-PRO-APK
           path: project/**/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          
