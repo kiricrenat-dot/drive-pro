@@ -14,6 +14,10 @@ jobs:
       - name: Extract project
         run: unzip -o DRIVE-PRO-Android-2.0.1.zip -d project
 
+      - name: Fix Kotlin imports
+        run: |
+          sed -i '/^import androidx.compose.runtime\.\*/a import androidx.compose.runtime.saveable.rememberSaveable' project/app/src/main/java/com/drivepro/app/ui/Screens.kt
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,10 +34,11 @@ jobs:
 
       - name: Build APK
         working-directory: project
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
           name: DRIVE-PRO-APK
           path: project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
