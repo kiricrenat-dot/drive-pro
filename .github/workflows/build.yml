@@ -1,39 +1,118 @@
-name: Build DRIVE PRO APK
+name: Build and publish DRIVE PRO
+
 on:
   push:
     branches: [main, master]
+    paths:
+      - 'DRIVE-PRO*.zip'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drive-pro-release
+  cancel-in-progress: false
+
 jobs:
   build:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.project.outputs.version }}
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 build-tools;34.0.0'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Extract project
+
+      - name: Extract project and determine version
+        id: project
+        shell: bash
         run: |
-          mkdir -p project
-          ZIP=$(find . -maxdepth 1 -iname 'DRIVE-PRO*.zip' | sort -V | tail -n 1)
+          set -euo pipefail
+          ZIP=$(find . -maxdepth 1 -type f -iname 'DRIVE-PRO*.zip' | sort -V | tail -n 1)
           test -n "$ZIP"
+          mkdir -p project
           unzip -q "$ZIP" -d project
-      - name: Test and build
-        env:
-          MAPKIT_API_KEY: ${{ secrets.MAPKIT_API_KEY }}
-        run: |
           SETTINGS=$(find project -name settings.gradle.kts -print -quit)
           test -n "$SETTINGS"
-          cd "$(dirname "$SETTINGS")"
-          gradle testDebugUnitTest assembleDebug --no-daemon
+          ROOT=$(dirname "$SETTINGS")
+          VERSION=$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "$ROOT/app/build.gradle.kts")
+          CODE=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' "$ROOT/app/build.gradle.kts")
+          [[ "$VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]
+          IFS=. read -r MA MI PA <<< "$VERSION"
+          test "$CODE" -eq "$((10#$MA*10000 + 10#$MI*100 + 10#$PA))"
+          test "$CODE" -ge 80500
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests
+        working-directory: ${{ steps.project.outputs.root }}
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build with permanent signing key
+        working-directory: ${{ steps.project.outputs.root }}
+        env:
+          DRIVE_SIGNING_KEY_B64: ${{ secrets.DRIVE_SIGNING_KEY_B64 }}
+          DRIVE_SIGNING_PASSWORD: ${{ secrets.DRIVE_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$DRIVE_SIGNING_KEY_B64" && test -n "$DRIVE_SIGNING_PASSWORD" || { echo 'Configure DRIVE_SIGNING_KEY_B64 and DRIVE_SIGNING_PASSWORD in GitHub Secrets first.'; exit 1; }
+          umask 077
+          export DRIVE_SIGNING_FILE="$RUNNER_TEMP/drivepro.p12"
+          trap 'rm -f "$DRIVE_SIGNING_FILE"' EXIT
+          printf '%s' "$DRIVE_SIGNING_KEY_B64" | base64 --decode > "$DRIVE_SIGNING_FILE"
+          unset DRIVE_SIGNING_KEY_B64
+          gradle assembleRelease --no-daemon
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
+          mkdir -p "$GITHUB_WORKSPACE/publish"
+          cp "$APK" "$GITHUB_WORKSPACE/publish/DRIVE-PRO.apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: DRIVE-PRO-APK
-          path: project/**/build/outputs/apk/debug/*.apk
+          path: publish/DRIVE-PRO.apk
           if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DRIVE-PRO-APK
+          path: publish
+
+      - name: Publish new release (never overwrite a release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists. Increment version for new builds."
+            exit 0
+          fi
+          gh release create "v$VERSION" publish/DRIVE-PRO.apk --target "$GITHUB_SHA" --title "DRIVE PRO $VERSION" --notes "DRIVE PRO $VERSION — signed Android update." --latest
+          
